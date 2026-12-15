@@ -1,39 +1,47 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { extname } from 'node:path';
 import { Readable } from 'node:stream';
 import ask from './api/ask.mjs';
 
-const host = '127.0.0.1';
-const port = Number(process.env.PORT || 3139);
-const page = await readFile(new URL('./index.html', import.meta.url));
+const port = Number(process.env.PORT || 3138);
+const origin = `http://127.0.0.1:${port}`;
+const contentTypes = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+};
 
 createServer(async (incoming, outgoing) => {
-  const path = new URL(incoming.url, 'http://localhost').pathname;
-
-  if (path === '/api/ask') {
-    const hasBody = !['GET', 'HEAD'].includes(incoming.method);
-    const request = new Request(`http://${host}:${port}/api/ask`, {
-      method: incoming.method,
-      headers: incoming.headers,
-      body: hasBody ? Readable.toWeb(incoming) : undefined,
-      duplex: 'half',
-    });
-    let result;
-    try {
-      result = await ask.fetch(request);
-    } catch {
-      result = Response.json({ error: '서버가 요청을 처리하지 못했어요.' }, { status: 500 });
+  try {
+    const path = new URL(incoming.url, origin).pathname;
+    if (path === '/api/ask') {
+      const hasBody = !['GET', 'HEAD'].includes(incoming.method);
+      const result = await ask.fetch(new Request(origin + path, {
+        method: incoming.method,
+        headers: incoming.headers,
+        body: hasBody ? Readable.toWeb(incoming) : undefined,
+        duplex: 'half',
+      }));
+      outgoing.writeHead(result.status, Object.fromEntries(result.headers));
+      outgoing.end(await result.text());
+      return;
     }
-    outgoing.writeHead(result.status, Object.fromEntries(result.headers));
-    outgoing.end(await result.text());
-    return;
-  }
 
-  if (incoming.method === 'GET' && ['/', '/index.html'].includes(path)) {
-    outgoing.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    outgoing.end(page);
-    return;
+    const asset = path === '/' ? '/index.html' : path;
+    const isPublic = ['/index.html', '/place-data.js'].includes(asset)
+      || /^\/(img|fonts|goods)\/[\w./-]+$/.test(asset) && !asset.split('/').some((segment) => segment.startsWith('.'));
+    const type = contentTypes[extname(asset)];
+    if (!['GET', 'HEAD'].includes(incoming.method) || !isPublic || !type) {
+      outgoing.writeHead(404).end();
+      return;
+    }
+    const file = await readFile(new URL('.' + asset, import.meta.url));
+    outgoing.writeHead(200, {'Content-Type': type, 'Content-Length': file.length});
+    outgoing.end(incoming.method === 'HEAD' ? undefined : file);
+  } catch (error) {
+    outgoing.writeHead(error.code === 'ENOENT' ? 404 : 500).end();
   }
-
-  outgoing.writeHead(404).end();
-}).listen(port, host, () => console.log(`http://${host}:${port}`));
+}).listen(port, '127.0.0.1', () => console.log(origin));
